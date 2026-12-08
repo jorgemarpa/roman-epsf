@@ -217,6 +217,55 @@ loaded_model, header = load_model("roman_psm_weights.fits")
 
 ---
 
+## Working with Real Roman Data
+
+To build ePSF models from calibrated Roman WFI Level-2 (`_cal.asdf`) exposures and Level-4 (`_cat.parquet`) or local catalogs:
+
+1. **Install DQ & cloud data support**:
+   ```bash
+   pip install "roman-epsf[dq]" "roman-cuts[com]"
+   ```
+2. **Load L2 exposures & catalogs**: Use `roman_cuts.com.query_mast_files`, `_open_asdf`, and `open_parquet` (or local `.asdf` / `.parquet` / `.csv` files) to extract `roman["data"]`, `roman["dq"]`, and `roman["meta"]["wcs"]` (GWCS).
+3. **Warm-start with `stpsf` (optional)**: Set `STPSF_PATH` in your environment pointing to your `stpsf-data` directory and pass `initial_epsf=True, detector="WFI02", filter_name="F146"` to `build_global_epsf` or `build_grid_epsf`.
+4. **Canonical output naming**: Save models as `roman_epsf_pid<PID>_wfi<DD>_<filter>_global.fits` inside `<data_dir>/pid<PID>/epsf/` so `roman-lcs` discovers them automatically.
+
+```python
+from astroquery.mast import MastMissions, Observations
+from roman_cuts.com import query_mast_files
+from roman_cuts.com.io import _open_asdf, open_parquet
+from roman_epsf import build_global_epsf, save_epsf
+
+mission = MastMissions(mission="roman")
+Observations.enable_cloud_dataset()
+
+products_l2, _ = query_mast_files(program_id=1055, detector=2, filter_name="F146", file_type="l2", mission=mission)
+products_l4, _ = query_mast_files(program_id=1055, detector=2, filter_name="F146", file_type="l4", mission=mission)
+
+with _open_asdf(products_l2["filename"][0], mission=mission) as af:
+    image = af["roman"]["data"][:]
+    dq = af["roman"]["dq"][:]
+    gwcs = af["roman"]["meta"]["wcs"]
+
+catalog = open_parquet(products_l4["filename"][0])
+epsf, fitted_stars, selected_df = build_global_epsf(
+    image=image, catalog=catalog, dq=dq, gwcs=gwcs,
+    cutout_size=25, oversampling=3, background="2d", initial_epsf=True,
+    detector="WFI02", filter_name="F146",
+)
+save_epsf(epsf, "roman_epsf_pid1055_wfi02_f146_global.fits")
+```
+
+---
+
+## Tutorials
+
+Step-by-step Jupyter notebook walkthroughs for real Roman data are available in [`docs/`](./):
+
+- [Global ePSF with Photutils (`tutorial-photutils-epsf.ipynb`)](./tutorial-photutils-epsf.ipynb) — Querying MAST L2/L4 products, star selection, `stpsf` warm-starting, building/saving a global ePSF, and FITS round-trip verification.
+- [Global ePSF with PSFMachine (`tutorial-psfmachine-epsf.ipynb`)](./tutorial-psfmachine-epsf.ipynb) — Polar B-spline PSF modeling in crowded Roman fields, centroid refinement, and spline weight serialization.
+
+---
+
 ## FITS Serialization Formats
 
 `roman-epsf` outputs self-documenting FITS files compatible with standard astronomy tooling:
