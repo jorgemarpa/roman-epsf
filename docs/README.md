@@ -60,12 +60,18 @@ To include Roman Data Quality (`dq`) handling from `roman-datamodels`:
 pip install "roman-epsf[dq]"
 ```
 
-Or install from a local clone:
+To install the CLI builder (`roman-epsf-build`) with `roman-lcs` catalog support, `matplotlib`, and `stpsf`:
+
+```bash
+pip install "roman-epsf[cli]"
+```
+
+Or install from a local clone with all optional extras:
 
 ```bash
 git clone https://github.com/jorgemarpa/roman-epsf.git
 cd roman-epsf
-pip install -e ".[dq]"
+pip install -e ".[all]"
 ```
 
 ### Development Installation with `uv`
@@ -214,6 +220,39 @@ psf_array = evaluate_epsf(model, cutout_size=25, oversampling=4)
 save_model(model, "roman_psm_weights.fits")
 loaded_model, header = load_model("roman_psm_weights.fits")
 ```
+
+---
+
+## Command-Line Tool (`roman-epsf-build`)
+
+`roman-epsf` installs the `roman-epsf-build` CLI (requires `[cli]` extras: `pip install "roman-epsf[cli]"`) to construct global `photutils` ePSF models across single detectors, detector lists, or all 18 WFI SCAs using the same directory layout and catalog loader as `roman-lcs`.
+
+### Key Capabilities
+
+- **Global `photutils` mode**: Builds global ePSFs via `build_global_epsf` warm-started with `stpsf` (`--stpsf` / `--no-stpsf`).
+- **Unified catalog support (`roman_lcs.catalog`)**: Auto-discovers or reads local CSV exports (`*_clean_export.csv`), ASCII `MATCHUP.MASTER.XYM`, local Parquet files, or remote **MAST L4** Parquet catalogs (`--catalog`, `--catalog-format`).
+- **L2 image discovery & execution plans**: Searches local `<pid_dir>/l2/` filtered by `--execution-plan` (and optional `--observation`), reads explicit `--image-list` files, or queries MAST directly with `--mast-l2`.
+- **Canonical `roman-lcs` output paths**:
+  - Models: `<out_pid_dir>/epsf/roman_epsf_pid<PID>_wfi<DD>_<filter>_global.fits` (directly discoverable by `roman-lc-extract` / `roman-lc-extract-batch`), storing `NSTARS`, `NCAT`, `NCATINB`, `EXECPLAN`, `PASSNUM`, `OBSNUM`, `OBSDATE`, `ASDF_REF`, and `CAT_REF` in the PrimaryHDU header.
+  - Diagnostic plots (`--plot`): `<out_pid_dir>/figures/epsf/roman_epsf_pid<PID>_wfi<DD>_<filter>_global_diag.png`.
+- **Parallel detector execution**: Run all 18 detectors concurrently using `-j/--workers` and `--worker-backend {process,thread}`.
+
+### CLI Usage Examples
+
+```bash
+# Single detector using local pid01055 L2 images and catalogs, with diagnostic plot
+roman-epsf-build --pid 1055 --filter F146 --detector 2 --execution-plan 1 \
+    --data-dir /path/to/romcom --plot
+
+# Build ePSFs for all 18 detectors in parallel across 6 processes
+roman-epsf-build --pid 1055 --filter F146 --detector all --execution-plan 1 \
+    -j 6 --worker-backend process --data-dir /path/to/romcom --plot
+
+# Query MAST L2 images & L4 catalogs with SMDC defaults
+roman-epsf-build --pid 1055 --filter F146 --detector 1-4 --smdc --mast-l2 --plot
+```
+
+When `--plot` is enabled, the multi-panel diagnostic PNG displays: (1) the full detector exposure with in-bounds catalog stars and selected ePSF stars overlaid, (2) a 5×5 subgrid of up to 25 selected star cutout stamps, (3) the resulting 2D oversampled global ePSF model, (4) central horizontal/vertical log cross-sections compared to `stpsf`, (5) the 2D `ePSF - stpsf` residual map, and a metadata banner with PID, detector, filter, execution plan, pass, observation date, exposure filename, star counts, and oversampling.
 
 ---
 

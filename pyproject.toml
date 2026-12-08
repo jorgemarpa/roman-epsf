@@ -18,9 +18,22 @@ dependencies = [
 dq = [
     "roman-datamodels>=1.0.0,<2.0",
 ]
+cli = [
+    "roman-lcs",
+    "matplotlib>=3.10.1,<4.0",
+    "stpsf>=2.2.0",
+    "python-dotenv>=1.0",
+]
 all = [
     "roman-datamodels>=1.0.0,<2.0",
+    "roman-lcs",
+    "matplotlib>=3.10.1,<4.0",
+    "stpsf>=2.2.0",
+    "python-dotenv>=1.0",
 ]
+
+[project.scripts]
+roman-epsf-build = "roman_epsf.scripts.build_program_epsf:main"
 
 [dependency-groups]
 dev = [
@@ -36,6 +49,7 @@ dev = [
 
 [tool.uv.sources]
 roman-cuts = { git = "https://github.com/jorgemarpa/roman-cuts.git"}
+roman-lcs = { git = "https://github.com/jorgemarpa/roman-lcs.git" }
 astroquery = { git = "https://github.com/astropy/astroquery.git", rev = "refs/pull/3593/head" }
 
 [build-system]

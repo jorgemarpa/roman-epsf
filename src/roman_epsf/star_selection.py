@@ -137,16 +137,34 @@ def select_stars(
 
     # --- isolation criterion -------------------------------------------------
     min_sep = cutout_size * min_sep_factor
-    cx = candidates["x_pix"].to_numpy()
-    cy = candidates["y_pix"].to_numpy()
-    ax = cat_df["x_pix"].to_numpy()
-    ay = cat_df["y_pix"].to_numpy()
+    cx = candidates["x_pix"].to_numpy(dtype=np.float64)
+    cy = candidates["y_pix"].to_numpy(dtype=np.float64)
+    ax = cat_df["x_pix"].to_numpy(dtype=np.float64)
+    ay = cat_df["y_pix"].to_numpy(dtype=np.float64)
 
-    dx = cx[:, None] - ax[None, :]
-    dy = cy[:, None] - ay[None, :]
-    dist = np.hypot(dx, dy)
-    dist[dist == 0.0] = np.inf
-    isolated = np.nanmin(dist, axis=1) > min_sep
+    valid_all = np.isfinite(ax) & np.isfinite(ay)
+    if len(cx) == 0 or not np.any(valid_all):
+        isolated = np.ones(len(cx), dtype=bool)
+    else:
+        from scipy.spatial import cKDTree
+
+        all_xy = np.column_stack([ax[valid_all], ay[valid_all]])
+        cand_xy = np.column_stack([cx, cy])
+        tree = cKDTree(all_xy)
+        neighbors_list = tree.query_ball_point(cand_xy, r=min_sep)
+        isolated = np.ones(len(cx), dtype=bool)
+        for idx_c, nbrs in enumerate(neighbors_list):
+            if len(nbrs) <= 1:
+                # Either no neighbors within min_sep or only self (dist == 0)
+                if len(nbrs) == 1:
+                    j = nbrs[0]
+                    if (all_xy[j, 0] != cx[idx_c]) or (all_xy[j, 1] != cy[idx_c]):
+                        isolated[idx_c] = False
+            else:
+                # Check if any neighbor within min_sep is non-coincident (dist > 0)
+                deltas = all_xy[nbrs] - cand_xy[idx_c]
+                if np.any((deltas[:, 0] != 0.0) | (deltas[:, 1] != 0.0)):
+                    isolated[idx_c] = False
 
     selected = candidates.loc[isolated].copy()
     log.info("select_stars: %d isolated, bright stars selected.", len(selected))
