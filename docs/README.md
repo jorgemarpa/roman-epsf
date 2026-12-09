@@ -122,7 +122,7 @@ nddata, cutouts, stars_df, bkg_std = extract_star_cutouts(
 )
 ```
 
-### 2. `photutils` Method — Iterative Stamp-Stacking
+### 2. `photutils` Method — Iterative Stamp-Stacking [RECOMMENDED]
 
 #### Global ePSF from an Exposure
 
