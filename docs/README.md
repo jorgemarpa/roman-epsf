@@ -146,6 +146,10 @@ save_epsf(epsf, "roman_epsf.fits", extra_header={"FILTER": "F146", "SCA": 2})
 loaded_epsf, header = load_epsf("roman_epsf.fits")
 ```
 
+The figure below shows an example global ePSF built from real Roman WFI data (Program `1055`, `WFI04`, `F146`) with `oversampling=3`: the 2D oversampled ePSF (left) and log-scale horizontal/vertical central cross-sections (right):
+
+![Global ePSF from Roman WFI PID 1055 WFI04 F146](./pid01055_wfi04_f146_epsf.png)
+
 #### Spatially Varying Grid ePSF
 
 ```python
