@@ -55,6 +55,7 @@ except metadata.PackageNotFoundError:
 
 log = logging.getLogger(__name__)
 
+from .crds import fetch_crds_epsf, load_crds_epsf  # noqa: E402
 from .photutils import (  # noqa: E402
     GridEPSF,
     build_global_epsf,
@@ -79,6 +80,9 @@ __all__ = [
     # shared star-selection utilities
     "select_stars",
     "extract_star_cutouts",
+    # CRDS reference access
+    "fetch_crds_epsf",
+    "load_crds_epsf",
     # photutils builders
     "GridEPSF",
     "build_global_epsf",
