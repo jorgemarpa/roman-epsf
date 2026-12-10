@@ -18,7 +18,12 @@ dependencies = [
 dq = [
     "roman-datamodels>=1.0.0,<2.0",
 ]
+crds = [
+    "crds>=12.0",
+    "roman-datamodels>=1.0.0,<2.0",
+]
 all = [
+    "crds>=12.0",
     "roman-datamodels>=1.0.0,<2.0",
 ]
 
