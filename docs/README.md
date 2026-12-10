@@ -113,12 +113,15 @@ stars_df = select_stars(
 )
 
 # Extract calibrated star cutouts with Data Quality masking
+# dq_mask="soft" (default) flags DO_NOT_USE | SATURATED | JUMP_DET | DEAD | HOT;
+# use dq_mask="hard" (or RomanDQMask.from_flags([...])) for stricter masking
 nddata, cutouts, stars_df, bkg_std = extract_star_cutouts(
     image=image,
     dq=dq,
     stars_df=stars_df,
     cutout_size=25,
     background="global",          # "global", "2d", or None
+    dq_mask="soft",
 )
 ```
 
