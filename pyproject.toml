@@ -19,7 +19,7 @@ dq = [
     "roman-datamodels>=1.0.0,<2.0",
 ]
 cli = [
-    "roman-lcs",
+    "roman-cuts[com]",
     "matplotlib>=3.10.1,<4.0",
     "stpsf>=2.2.0",
     "python-dotenv>=1.0",
@@ -31,7 +31,7 @@ crds = [
 all = [
     "crds>=12.0",
     "roman-datamodels>=1.0.0,<2.0",
-    "roman-lcs",
+    "roman-cuts[com]",
     "matplotlib>=3.10.1,<4.0",
     "stpsf>=2.2.0",
     "python-dotenv>=1.0",
@@ -54,7 +54,6 @@ dev = [
 
 [tool.uv.sources]
 roman-cuts = { git = "https://github.com/jorgemarpa/roman-cuts.git"}
-roman-lcs = { git = "https://github.com/jorgemarpa/roman-lcs.git" }
 astroquery = { git = "https://github.com/astropy/astroquery.git", rev = "refs/pull/3593/head" }
 
 [build-system]

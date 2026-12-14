@@ -234,6 +234,9 @@ loaded_model, header = load_model("roman_psm_weights.fits")
 
 `roman-epsf` installs the `roman-epsf-build` CLI (requires `[cli]` extras: `pip install "roman-epsf[cli]"`) to construct global `photutils` ePSF models across single detectors, detector lists, or all 18 WFI SCAs using the same directory layout and catalog loader as `roman-lcs`.
 
+> [!WARNING]
+> The `roman-epsf-build` CLI is **only available when `roman-lcs` is also installed** in the environment (it imports `roman_lcs.catalog` and `roman_lcs` path/L2 helpers; install both via `pip install "roman-epsf[cli]" roman-lcs` or `uv pip install -e roman-epsf[cli] -e roman-lcs`).
+
 ### Key Capabilities
 
 - **Global `photutils` mode**: Builds global ePSFs via `build_global_epsf` warm-started with `stpsf` (`--stpsf` / `--no-stpsf`).

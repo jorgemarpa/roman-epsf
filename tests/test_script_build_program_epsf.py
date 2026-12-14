@@ -10,6 +10,9 @@ import asdf
 import numpy as np
 import pandas as pd
 import pytest
+
+pytest.importorskip("roman_lcs", reason="roman-lcs is required only for the roman-epsf-build CLI")
+
 from astropy.time import Time
 from astropy.wcs import WCS
 from photutils.psf import ImagePSF
