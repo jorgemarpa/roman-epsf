@@ -55,6 +55,8 @@ except metadata.PackageNotFoundError:
 
 log = logging.getLogger(__name__)
 
+from .crds import fetch_crds_epsf, load_crds_epsf  # noqa: E402
+from .dq import HARD_DQ_FLAGS, ROMAN_DQ_FLAGS, SOFT_DQ_FLAGS, RomanDQMask  # noqa: E402
 from .photutils import (  # noqa: E402
     GridEPSF,
     build_global_epsf,
@@ -76,9 +78,16 @@ from .psfmachine import (  # noqa: E402
 from .star_selection import extract_star_cutouts, select_stars  # noqa: E402
 
 __all__ = [
-    # shared star-selection utilities
+    # shared star-selection & DQ utilities
+    "HARD_DQ_FLAGS",
+    "ROMAN_DQ_FLAGS",
+    "RomanDQMask",
+    "SOFT_DQ_FLAGS",
     "select_stars",
     "extract_star_cutouts",
+    # CRDS reference access
+    "fetch_crds_epsf",
+    "load_crds_epsf",
     # photutils builders
     "GridEPSF",
     "build_global_epsf",

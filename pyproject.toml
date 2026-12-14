@@ -24,7 +24,12 @@ cli = [
     "stpsf>=2.2.0",
     "python-dotenv>=1.0",
 ]
+crds = [
+    "crds>=12.0",
+    "roman-datamodels>=1.0.0,<2.0",
+]
 all = [
+    "crds>=12.0",
     "roman-datamodels>=1.0.0,<2.0",
     "roman-lcs",
     "matplotlib>=3.10.1,<4.0",

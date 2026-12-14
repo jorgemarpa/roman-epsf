@@ -919,6 +919,23 @@ wheels = [
 ]
 
 [[package]]
+name = "crds"
+version = "14.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "asdf" },
+    { name = "astropy" },
+    { name = "filelock" },
+    { name = "numpy" },
+    { name = "parsley" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/41/5f/67f9bfb66a4c8323dc8ac987bd52fd31bf7e35464f7309b7d2da8a369b74/crds-14.1.1.tar.gz", hash = "sha256:51f25ccca2c52480aea502fc6c11ff7d6689ad3baeea533c1b806842a26092d1", size = 14071356, upload-time = "2026-12-03T22:42:59.309Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6d/d4/f053952e1548289f97cc27d0d78be32d5e494ffb51fe1ad78ae6c17d021a/crds-14.1.1-py3-none-any.whl", hash = "sha256:03ba2105fb0d779816b392613901711f30f54757ceb5fa05c525c51113095a0f", size = 1186672, upload-time = "2026-12-03T22:42:57.654Z" },
+]
+
+[[package]]
 name = "cryptography"
 version = "50.0.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1040,6 +1057,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/1c/80/cc3c531dd70c8ffa1045aecf33c97c5581cc8fd0e824b3ecb2c1881550c1/fastjsonschema-2.22.3.tar.gz", hash = "sha256:8330c91b027dcf941efcb7b1f0998515ff95d177ea15bbabdfe8671965620901", size = 388854, upload-time = "2026-11-01T21:11:34.389Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d7/0d/6caab33488dc9d26440c24221fa610c7c8b83c30715ab45d31f0e004308e/fastjsonschema-2.22.3-py3-none-any.whl", hash = "sha256:f670b443830b75aca3f00b75949efa20f4b2a80302ec7a21505c28dd54cffd43", size = 28442, upload-time = "2026-11-01T21:11:29.306Z" },
+]
+
+[[package]]
+name = "filelock"
+version = "4.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7c/39/51b235d04c19e43a3ab4c5ea5176449aecdb42d67ecbc0ea6cd212b4941b/filelock-4.4.2.tar.gz", hash = "sha256:e7b6e583ddc6ed5c6989122d4d01ce7b3f7a7fbcf1399397cb6a35b0bec849ce", size = 762763, upload-time = "2026-12-10T00:55:44.676Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9a/79/1d12bfbd90d57f163e456ee402d6624255077ad704484b03725dd0a84fa6/filelock-4.4.2-py3-none-any.whl", hash = "sha256:6387bd4d45630542a034e393a66e014c9b65a31c5f384b8bdbe383084d9ff55d", size = 248434, upload-time = "2026-12-10T00:55:43.286Z" },
 ]
 
 [[package]]
@@ -2738,6 +2764,15 @@ wheels = [
 ]
 
 [[package]]
+name = "parsley"
+version = "1.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/06/52/cac2f9e78c26cff8bb518bdb4f2b5a0c7058dec7a62087ed48fe87478ef0/Parsley-1.3.tar.gz", hash = "sha256:9444278d47161d5f2be76a767809a3cbe6db4db822f46a4fd7481d4057208d41", size = 99616, upload-time = "2015-09-09T02:53:04.899Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2b/d6/4fed8d65e28a970e1c5cb33ce9c7e22e3de745e1b2ae37af051ef16aea3b/Parsley-1.3-py2.py3-none-any.whl", hash = "sha256:c3bc417b8c7e3a96c87c0f2f751bfd784ed5156ffccebe2f84330df5685f8dc3", size = 88932, upload-time = "2015-09-09T02:53:09.977Z" },
+]
+
+[[package]]
 name = "parso"
 version = "0.8.7"
 source = { registry = "https://pypi.org/simple" }
@@ -3548,6 +3583,11 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "crds" },
+    { name = "roman-datamodels" },
+]
+crds = [
+    { name = "crds" },
     { name = "roman-datamodels" },
 ]
 dq = [
@@ -3569,15 +3609,18 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "astropy", specifier = ">5,<8" },
+    { name = "crds", marker = "extra == 'all'", specifier = ">=12.0" },
+    { name = "crds", marker = "extra == 'crds'", specifier = ">=12.0" },
     { name = "numpy", specifier = ">=1.26,<2.5" },
     { name = "pandas", specifier = ">1.5,<3.0" },
     { name = "photutils", specifier = ">=2.0" },
     { name = "roman-cuts", extras = ["com"], git = "https://github.com/jorgemarpa/roman-cuts.git" },
     { name = "roman-datamodels", marker = "extra == 'all'", specifier = ">=1.0.0,<2.0" },
+    { name = "roman-datamodels", marker = "extra == 'crds'", specifier = ">=1.0.0,<2.0" },
     { name = "roman-datamodels", marker = "extra == 'dq'", specifier = ">=1.0.0,<2.0" },
     { name = "scipy", specifier = ">=1.10" },
 ]
-provides-extras = ["dq", "all"]
+provides-extras = ["dq", "crds", "all"]
 
 [package.metadata.requires-dev]
 dev = [

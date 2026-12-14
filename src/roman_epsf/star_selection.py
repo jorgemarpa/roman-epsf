@@ -22,6 +22,8 @@ from astropy.stats import SigmaClip, sigma_clipped_stats
 from astropy.table import Table
 from photutils.psf import EPSFStars, extract_stars
 
+from .dq import RomanDQMask
+
 if TYPE_CHECKING:
     pass
 
@@ -180,6 +182,7 @@ def extract_star_cutouts(
     min_snr_pixels: int = 5,
     background: str | None = "global",
     bkg2d_kwargs: dict | None = None,
+    dq_mask: str | int | RomanDQMask = "soft",
 ) -> tuple[NDData, EPSFStars, pd.DataFrame, float]:
     """Extract background-subtracted star cutouts for ePSF construction.
 
@@ -232,13 +235,8 @@ def extract_star_cutouts(
     # --- build bad-pixel mask ------------------------------------------------
     bad_mask = ~np.isfinite(image)
     if dq is not None:
-        dq_arr = np.asarray(dq)
-        try:
-            from roman_datamodels.dqflags import pixel
-
-            bad_mask |= (dq_arr & (pixel.DO_NOT_USE | pixel.SATURATED)) != 0
-        except ImportError:
-            bad_mask |= dq_arr != 0
+        mask_obj = dq_mask if isinstance(dq_mask, RomanDQMask) else RomanDQMask(dq_mask)
+        bad_mask |= mask_obj.bad_mask(dq)
 
     # --- background subtraction ----------------------------------------------
     bg_mode = (background or "none").lower()

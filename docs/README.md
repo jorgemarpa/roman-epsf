@@ -119,16 +119,19 @@ stars_df = select_stars(
 )
 
 # Extract calibrated star cutouts with Data Quality masking
+# dq_mask="soft" (default) flags DO_NOT_USE | SATURATED | JUMP_DET | DEAD | HOT;
+# use dq_mask="hard" (or RomanDQMask.from_flags([...])) for stricter masking
 nddata, cutouts, stars_df, bkg_std = extract_star_cutouts(
     image=image,
     dq=dq,
     stars_df=stars_df,
     cutout_size=25,
     background="global",          # "global", "2d", or None
+    dq_mask="soft",
 )
 ```
 
-### 2. `photutils` Method — Iterative Stamp-Stacking
+### 2. `photutils` Method — Iterative Stamp-Stacking [RECOMMENDED]
 
 #### Global ePSF from an Exposure
 
@@ -151,6 +154,10 @@ save_epsf(epsf, "roman_epsf.fits", extra_header={"FILTER": "F146", "SCA": 2})
 # Reload from FITS
 loaded_epsf, header = load_epsf("roman_epsf.fits")
 ```
+
+The figure below shows an example global ePSF built from real Roman WFI data (Program `1055`, `WFI04`, `F146`) with `oversampling=3`: the 2D oversampled ePSF (left) and log-scale horizontal/vertical central cross-sections (right):
+
+![Global ePSF from Roman WFI PID 1055 WFI04 F146](./pid01055_wfi04_f146_epsf.png)
 
 #### Spatially Varying Grid ePSF
 
@@ -230,7 +237,7 @@ loaded_model, header = load_model("roman_psm_weights.fits")
 ### Key Capabilities
 
 - **Global `photutils` mode**: Builds global ePSFs via `build_global_epsf` warm-started with `stpsf` (`--stpsf` / `--no-stpsf`).
-- **Unified catalog support (`roman_lcs.catalog`)**: Auto-discovers or reads local CSV exports (`*_clean_export.csv`), ASCII `MATCHUP.MASTER.XYM`, local Parquet files, or remote **MAST L4** Parquet catalogs (`--catalog`, `--catalog-format`).
+- **Unified catalog support (`roman_lcs.catalog`)**: Auto-discovers or reads local `MATCHUP.MASTER.XYM` (default), CSV exports (`*_clean_export.csv`), local Parquet files, or remote **MAST L4** Parquet catalogs (`--catalog`, `--catalog-format`).
 - **L2 image discovery & execution plans**: Searches local `<pid_dir>/l2/` filtered by `--execution-plan` (and optional `--observation`), reads explicit `--image-list` files, or queries MAST directly with `--mast-l2`.
 - **Canonical `roman-lcs` output paths**:
   - Models: `<out_pid_dir>/epsf/roman_epsf_pid<PID>_wfi<DD>_<filter>_global.fits` (directly discoverable by `roman-lc-extract` / `roman-lc-extract-batch`), storing `NSTARS`, `NCAT`, `NCATINB`, `EXECPLAN`, `PASSNUM`, `OBSNUM`, `OBSDATE`, `ASDF_REF`, and `CAT_REF` in the PrimaryHDU header.
@@ -253,6 +260,55 @@ roman-epsf-build --pid 1055 --filter F146 --detector 1-4 --smdc --mast-l2 --plot
 ```
 
 When `--plot` is enabled, the multi-panel diagnostic PNG displays: (1) the full detector exposure with in-bounds catalog stars and selected ePSF stars overlaid, (2) a 5×5 subgrid of up to 25 selected star cutout stamps, (3) the resulting 2D oversampled global ePSF model, (4) central horizontal/vertical log cross-sections compared to `stpsf`, (5) the 2D `ePSF - stpsf` residual map, and a metadata banner with PID, detector, filter, execution plan, pass, observation date, exposure filename, star counts, and oversampling.
+
+---
+
+## Working with Real Roman Data
+
+To build ePSF models from calibrated Roman WFI Level-2 (`_cal.asdf`) exposures and Level-4 (`_cat.parquet`) or local catalogs:
+
+1. **Install DQ & cloud data support**:
+   ```bash
+   pip install "roman-epsf[dq]" "roman-cuts[com]"
+   ```
+2. **Load L2 exposures & catalogs**: Use `roman_cuts.com.query_mast_files`, `_open_asdf`, and `open_parquet` (or local `.asdf` / `.parquet` / `.csv` files) to extract `roman["data"]`, `roman["dq"]`, and `roman["meta"]["wcs"]` (GWCS).
+3. **Warm-start with `stpsf` (optional)**: Set `STPSF_PATH` in your environment pointing to your `stpsf-data` directory and pass `initial_epsf=True, detector="WFI02", filter_name="F146"` to `build_global_epsf` or `build_grid_epsf`.
+4. **Canonical output naming**: Save models as `roman_epsf_pid<PID>_wfi<DD>_<filter>_global.fits` inside `<data_dir>/pid<PID>/epsf/` so `roman-lcs` discovers them automatically.
+
+```python
+from astroquery.mast import MastMissions, Observations
+from roman_cuts.com import query_mast_files
+from roman_cuts.com.io import _open_asdf, open_parquet
+from roman_epsf import build_global_epsf, save_epsf
+
+mission = MastMissions(mission="roman")
+Observations.enable_cloud_dataset()
+
+products_l2, _ = query_mast_files(program_id=1055, detector=2, filter_name="F146", file_type="l2", mission=mission)
+products_l4, _ = query_mast_files(program_id=1055, detector=2, filter_name="F146", file_type="l4", mission=mission)
+
+with _open_asdf(products_l2["filename"][0], mission=mission) as af:
+    image = af["roman"]["data"][:]
+    dq = af["roman"]["dq"][:]
+    gwcs = af["roman"]["meta"]["wcs"]
+
+catalog = open_parquet(products_l4["filename"][0])
+epsf, fitted_stars, selected_df = build_global_epsf(
+    image=image, catalog=catalog, dq=dq, gwcs=gwcs,
+    cutout_size=25, oversampling=3, background="2d", initial_epsf=True,
+    detector="WFI02", filter_name="F146",
+)
+save_epsf(epsf, "roman_epsf_pid1055_wfi02_f146_global.fits")
+```
+
+---
+
+## Tutorials
+
+Step-by-step Jupyter notebook walkthroughs for real Roman data are available in [`docs/`](./):
+
+- [Global ePSF with Photutils (`tutorial-photutils-epsf.ipynb`)](./tutorial-photutils-epsf.ipynb) — Querying MAST L2/L4 products, star selection, `stpsf` warm-starting, building/saving a global ePSF, and FITS round-trip verification.
+- [Global ePSF with PSFMachine (`tutorial-psfmachine-epsf.ipynb`)](./tutorial-psfmachine-epsf.ipynb) — Polar B-spline PSF modeling in crowded Roman fields, centroid refinement, and spline weight serialization.
 
 ---
 

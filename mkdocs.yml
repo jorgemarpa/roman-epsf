@@ -5,6 +5,9 @@ nav:
       - "Star Selection": star_selection.md
       - "Photutils Builder": photutils.md
       - "PSFMachine Builder": psfmachine.md
+  - Tutorials:
+      - "Photutils Global ePSF": tutorial-photutils-epsf.ipynb
+      - "PSFMachine Polar B-Spline ePSF": tutorial-psfmachine-epsf.ipynb
 
 extra:
   social:
