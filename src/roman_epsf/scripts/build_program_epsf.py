@@ -16,10 +16,12 @@ Uses:
 from __future__ import annotations
 
 import argparse
+import io
 import logging
 import multiprocessing as mp
 import os
 import sys
+import tarfile
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -39,10 +41,12 @@ import astropy.units as u
 import numpy as np
 import pandas as pd
 from astropy.coordinates import SkyCoord
+from astropy.io import fits as astropy_fits
 from astropy.visualization import ImageNormalize, LogStretch, SqrtStretch, simple_norm
 from matplotlib import gridspec
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from photutils.psf import EPSFBuilder, EPSFStars, ImagePSF
 from roman_cuts.com.io import _get_default_mission, _open_asdf
 from roman_lcs.catalog import load_catalog, parse_asdf_filename
 from roman_lcs.scripts.extract_batch_lightcurves import (
@@ -54,8 +58,16 @@ from roman_lcs.scripts.extract_lightcurve import (
     normalize_detector,
     resolve_pid_dir,
 )
+from scipy.interpolate import RegularGridInterpolator
 
-from roman_epsf import build_global_epsf, create_stpsf_epsf, save_epsf
+from roman_epsf import (
+    build_global_epsf,
+    create_stpsf_epsf,
+    load_epsf,
+    save_epsf,
+)
+from roman_epsf.crds import fetch_crds_epsf, load_crds_epsf
+from roman_epsf.star_selection import extract_star_cutouts, select_stars
 
 logging.basicConfig(
     level=logging.INFO,
@@ -278,6 +290,41 @@ def _safe_norm(arr: np.ndarray, stretch: str = "sqrt", percent: float = 99.0) ->
         return ImageNormalize(vmin=vmin, vmax=vmax, stretch=stretch_obj)
 
 
+def _normalize_per_native_pixel(arr: np.ndarray, oversampling: float) -> np.ndarray:
+    """Normalize an oversampled PSF array to flux per native detector pixel (sum == oversampling**2)."""
+    arr_f = np.asarray(arr, dtype=np.float64)
+    total = float(np.nansum(arr_f))
+    if not np.isfinite(total) or total <= 0.0:
+        return arr_f
+    return (arr_f / total) * (float(oversampling) ** 2)
+
+
+def _resample_model_to_grid(
+    ref_data: np.ndarray,
+    ref_os: float,
+    target_shape: Tuple[int, int],
+    target_os: float,
+    target_center: Tuple[int, int],
+) -> np.ndarray:
+    """Resample a normalized reference PSF onto the target ePSF's native-pixel grid."""
+    ry_c, rx_c = np.unravel_index(np.nanargmax(ref_data), ref_data.shape)
+    ref_y_nat = (np.arange(ref_data.shape[0]) - float(ry_c)) / float(ref_os)
+    ref_x_nat = (np.arange(ref_data.shape[1]) - float(rx_c)) / float(ref_os)
+    interp = RegularGridInterpolator(
+        (ref_y_nat, ref_x_nat),
+        ref_data,
+        method="linear",
+        bounds_error=False,
+        fill_value=0.0,
+    )
+    cy, cx = target_center
+    ty_nat = (np.arange(target_shape[0]) - float(cy)) / float(target_os)
+    tx_nat = (np.arange(target_shape[1]) - float(cx)) / float(target_os)
+    yy, xx = np.meshgrid(ty_nat, tx_nat, indexing="ij")
+    resampled = interp(np.stack([yy.ravel(), xx.ravel()], axis=-1)).reshape(target_shape)
+    return _normalize_per_native_pixel(resampled, target_os)
+
+
 def plot_epsf_diagnostics(
     *,
     output_png: Union[str, Path],
@@ -289,6 +336,8 @@ def plot_epsf_diagnostics(
     epsf_model: Any,
     stpsf_ref_data: Optional[np.ndarray],
     metadata: Dict[str, Any],
+    crds_ref_data: Optional[np.ndarray] = None,
+    crds_oversampling: Optional[float] = None,
 ) -> Path:
     """Render and save a multi-panel ePSF construction diagnostic figure."""
     out_path = Path(output_png)
@@ -368,11 +417,11 @@ def plot_epsf_diagnostics(
         pad=14,
     )
 
-    # 3-5. Bottom row: final ePSF, central X/Y cross-sections, residual vs STPSF
-    gs_bot = gridspec.GridSpecFromSubplotSpec(1, 3, subplot_spec=gs[2, :], wspace=0.44)
-    epsf_data = np.asarray(epsf_model.data, dtype=np.float64)
+    # 3-6. Bottom row: final ePSF, cross-sections (ePSF vs STPSF vs CRDS), residuals vs STPSF and CRDS
+    gs_bot = gridspec.GridSpecFromSubplotSpec(1, 4, subplot_spec=gs[2, :], wspace=0.54)
     ov = np.atleast_1d(getattr(epsf_model, "oversampling", metadata["oversampling"]))
     oversamp_val = float(ov[0])
+    epsf_data = _normalize_per_native_pixel(np.asarray(epsf_model.data, dtype=np.float64), oversamp_val)
 
     # 3. Resulting global ePSF 2D model
     ax_psf = fig.add_subplot(gs_bot[0, 0])
@@ -384,7 +433,7 @@ def plot_epsf_diagnostics(
         psf_disp = epsf_data
         psf_norm = _safe_norm(epsf_data, stretch="log", percent=99.9)
     im_psf = ax_psf.imshow(psf_disp, origin="lower", cmap="viridis", norm=psf_norm)
-    fig.colorbar(im_psf, ax=ax_psf, fraction=0.046, pad=0.04, label="Normalized Flux")
+    fig.colorbar(im_psf, ax=ax_psf, fraction=0.046, pad=0.04, label="Flux / native px")
     ax_psf.set_title(
         f"Global ePSF Model ({epsf_data.shape[1]}x{epsf_data.shape[0]}, os={oversamp_val:g})"
     )
@@ -399,21 +448,23 @@ def plot_epsf_diagnostics(
 
     row_slice = np.clip(epsf_data[cy, :], 1e-10, None)
     col_slice = np.clip(epsf_data[:, cx], 1e-10, None)
-    ax_slice.plot(dx_nat, row_slice, "o-", ms=2.8, lw=1.3, label="Final ePSF Row (X)")
-    ax_slice.plot(dy_nat, col_slice, "s--", ms=2.5, lw=1.2, label="Final ePSF Col (Y)")
+    ax_slice.plot(dx_nat, row_slice, "o-", ms=2.5, lw=1.3, label="Final ePSF Row (X)")
+    ax_slice.plot(dy_nat, col_slice, "s--", ms=2.2, lw=1.2, label="Final ePSF Col (Y)")
 
+    stpsf_norm_data: Optional[np.ndarray] = None
     if stpsf_ref_data is not None and stpsf_ref_data.shape == epsf_data.shape:
+        stpsf_norm_data = _normalize_per_native_pixel(stpsf_ref_data, oversamp_val)
         ax_slice.plot(
             dx_nat,
-            np.clip(stpsf_ref_data[cy, :], 1e-10, None),
+            np.clip(stpsf_norm_data[cy, :], 1e-10, None),
             ":",
             color="tab:gray",
-            lw=1.2,
+            lw=1.3,
             label="STPSF Init Row (X)",
         )
         ax_slice.plot(
             dy_nat,
-            np.clip(stpsf_ref_data[:, cx], 1e-10, None),
+            np.clip(stpsf_norm_data[:, cx], 1e-10, None),
             "-.",
             color="black",
             alpha=0.55,
@@ -421,22 +472,50 @@ def plot_epsf_diagnostics(
             label="STPSF Init Col (Y)",
         )
 
+    crds_resampled: Optional[np.ndarray] = None
+    if crds_ref_data is not None and crds_oversampling is not None:
+        crds_norm_raw = _normalize_per_native_pixel(crds_ref_data, float(crds_oversampling))
+        crds_resampled = _resample_model_to_grid(
+            crds_norm_raw,
+            float(crds_oversampling),
+            epsf_data.shape,
+            oversamp_val,
+            (int(cy), int(cx)),
+        )
+        ax_slice.plot(
+            dx_nat,
+            np.clip(crds_resampled[cy, :], 1e-10, None),
+            "-",
+            color="tab:green",
+            lw=1.3,
+            label=f"CRDS (os={crds_oversampling:g}) Row",
+        )
+        ax_slice.plot(
+            dy_nat,
+            np.clip(crds_resampled[:, cx], 1e-10, None),
+            "--",
+            color="tab:green",
+            alpha=0.7,
+            lw=1.1,
+            label=f"CRDS (os={crds_oversampling:g}) Col",
+        )
+
     ax_slice.set_yscale("log")
     ax_slice.set_xlabel("Offset from Peak [native px]")
-    ax_slice.set_ylabel("Normalized Flux (log)")
+    ax_slice.set_ylabel("Flux / native px (log)")
     ax_slice.set_title("Central Row & Column Cross-Sections")
     ax_slice.grid(True, alpha=0.3)
-    ax_slice.legend(fontsize=8)
+    ax_slice.legend(fontsize=7)
 
     # 5. Residual map (Final ePSF - STPSF)
     ax_res = fig.add_subplot(gs_bot[0, 2])
-    if stpsf_ref_data is not None and stpsf_ref_data.shape == epsf_data.shape:
-        diff = epsf_data - stpsf_ref_data
+    if stpsf_norm_data is not None:
+        diff = epsf_data - stpsf_norm_data
         max_abs = float(np.nanmax(np.abs(diff))) if np.any(np.isfinite(diff)) else 0.0
         rms = float(np.sqrt(np.nanmean(diff**2))) if np.any(np.isfinite(diff)) else 0.0
         vlim = max(max_abs, 1e-12)
         im_res = ax_res.imshow(diff, origin="lower", cmap="RdBu_r", vmin=-vlim, vmax=vlim)
-        fig.colorbar(im_res, ax=ax_res, fraction=0.046, pad=0.04, label="Final ePSF - STPSF")
+        fig.colorbar(im_res, ax=ax_res, fraction=0.046, pad=0.04, label="ePSF - STPSF")
         ax_res.set_title(f"Residual (ePSF - STPSF)\nRMS={rms:.2e} | Max|res|={max_abs:.2e}")
         ax_res.set_xlabel("Oversampled X [px]")
         ax_res.set_ylabel("Oversampled Y [px]")
@@ -444,15 +523,41 @@ def plot_epsf_diagnostics(
         ax_res.text(
             0.5,
             0.5,
-            "Residual unavailable\n(built without STPSF initial model\nor shape mismatch)",
+            "STPSF residual unavailable",
             ha="center",
             va="center",
-            fontsize=10,
+            fontsize=9.5,
             transform=ax_res.transAxes,
         )
         ax_res.set_title("Residual (ePSF - STPSF)")
         ax_res.set_xticks([])
         ax_res.set_yticks([])
+
+    # 6. Residual map (Final ePSF - CRDS)
+    ax_crds = fig.add_subplot(gs_bot[0, 3])
+    if crds_resampled is not None:
+        diff_c = epsf_data - crds_resampled
+        max_abs_c = float(np.nanmax(np.abs(diff_c))) if np.any(np.isfinite(diff_c)) else 0.0
+        rms_c = float(np.sqrt(np.nanmean(diff_c**2))) if np.any(np.isfinite(diff_c)) else 0.0
+        vlim_c = max(max_abs_c, 1e-12)
+        im_crds = ax_crds.imshow(diff_c, origin="lower", cmap="RdBu_r", vmin=-vlim_c, vmax=vlim_c)
+        fig.colorbar(im_crds, ax=ax_crds, fraction=0.046, pad=0.04, label="ePSF - CRDS")
+        ax_crds.set_title(f"Residual (ePSF - CRDS)\nRMS={rms_c:.2e} | Max|res|={max_abs_c:.2e}")
+        ax_crds.set_xlabel("Oversampled X [px]")
+        ax_crds.set_ylabel("Oversampled Y [px]")
+    else:
+        ax_crds.text(
+            0.5,
+            0.5,
+            "CRDS residual unavailable",
+            ha="center",
+            va="center",
+            fontsize=9.5,
+            transform=ax_crds.transAxes,
+        )
+        ax_crds.set_title("Residual (ePSF - CRDS)")
+        ax_crds.set_xticks([])
+        ax_crds.set_yticks([])
 
     # Metadata header banner
     suptitle = (
@@ -461,7 +566,7 @@ def plot_epsf_diagnostics(
         f"Obs Date {metadata['obs_date']}"
     )
     subtitle = (
-        f"Image: {metadata['image_name']}  |  Catalog: {metadata['catalog_name']} ({metadata['catalog_format']})  |  "
+        f"Image: {metadata['image_name']}  |  Catalog: {metadata['catalog_name']} \n({metadata['catalog_format']})  |  "
         f"Catalog Stars: {metadata['n_catalog_total']:,} ({metadata['n_catalog_in_bounds']:,} in bounds)  |  "
         f"Stars Used: {metadata['n_stars_used']:,}  |  Oversampling: {metadata['oversampling']}  |  "
         f"Cutout: {metadata['cutout_size']}px  |  MaxIters: {metadata['maxiters']}  |  Bkg: {metadata['background']}"
@@ -470,6 +575,194 @@ def plot_epsf_diagnostics(
     fig.subplots_adjust(top=0.90, bottom=0.06, left=0.05, right=0.94)
     fig.savefig(out_path, dpi=150)
     log.info("[%s] Saved diagnostic plot to: %s", metadata["detector"], out_path)
+    return out_path
+
+
+_WFI_SIAF_V23: Dict[int, Tuple[float, float]] = {
+    1: (1312.95, -1040.79),
+    2: (1769.43, -1304.00),
+    3: (2177.85, -1539.22),
+    4: (984.27, -1414.95),
+    5: (1441.45, -1679.19),
+    6: (1848.91, -1913.77),
+    7: (536.01, -1718.75),
+    8: (995.14, -1984.95),
+    9: (1397.07, -2221.32),
+    10: (1557.34, -617.42),
+    11: (2013.74, -880.92),
+    12: (2421.76, -1116.82),
+    13: (1717.07, -145.63),
+    14: (2174.72, -409.27),
+    15: (2581.78, -644.62),
+    16: (1756.05, 394.63),
+    17: (2216.38, 130.23),
+    18: (2622.29, -99.46),
+}
+
+
+def _load_epsf_from_archives(
+    archive_paths: Sequence[Path],
+    target_filename: str,
+) -> Optional[Tuple[Any, Any]]:
+    """Search .tar.gz/.tar archives for *target_filename* and load (ImagePSF, Header) in memory."""
+    for arch in archive_paths:
+        if not arch.is_file():
+            continue
+        try:
+            with tarfile.open(arch, mode="r|*") as tf:
+                for member in tf:
+                    if member.isfile() and os.path.basename(member.name) == target_filename:
+                        fobj = tf.extractfile(member)
+                        if fobj is None:
+                            continue
+                        raw = fobj.read()
+                        with astropy_fits.open(io.BytesIO(raw), memmap=False) as hdul:
+                            hdr = hdul[0].header.copy()
+                            data = np.asarray(hdul[0].data, dtype=np.float64).copy()
+                            os_val = hdr.get("OVERSMPX", hdr.get("OVERSAMP", 3))
+                            return ImagePSF(data, oversampling=os_val), hdr
+        except Exception as exc:
+            log.warning("Failed reading ePSF archive %s: %s", arch, exc)
+    return None
+
+
+def plot_wfi_focal_plane_epsf(
+    output_png: Union[str, Path],
+    results: Sequence[Dict[str, Any]],
+    *,
+    pid: int,
+    filter_name: str,
+    epsf_dir: Optional[Union[str, Path]] = None,
+    epsf_archive: Optional[Union[str, Path]] = None,
+) -> Path:
+    """Plot the full 18-detector Roman WFI focal plane with each detector's ePSF model."""
+    out_path = Path(output_png)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Rotate SIAF (V2, V3) by +120 deg so the WFI focal-plane arch sits upright and symmetric
+    theta = np.deg2rad(120.0)
+    cos_t, sin_t = float(np.cos(theta)), float(np.sin(theta))
+    rot_xy = {
+        det: (v2 * cos_t - v3 * sin_t, v2 * sin_t + v3 * cos_t)
+        for det, (v2, v3) in _WFI_SIAF_V23.items()
+    }
+    xs = np.array([xy[0] for xy in rot_xy.values()])
+    ys = np.array([xy[1] for xy in rot_xy.values()])
+    x_min, x_max = float(xs.min()), float(xs.max())
+    y_min, y_max = float(ys.min()), float(ys.max())
+
+    res_by_det: Dict[int, Dict[str, Any]] = {int(r["detector"]): r for r in results if "detector" in r}
+    epsf_dir_p = Path(epsf_dir) if epsf_dir is not None else None
+    archive_candidates: List[Path] = []
+    if epsf_archive is not None:
+        archive_candidates.append(Path(epsf_archive))
+    if epsf_dir_p is not None and epsf_dir_p.is_dir():
+        archive_candidates.extend(sorted(epsf_dir_p.glob("*epsf*.tar*")))
+        if epsf_dir_p.parent.is_dir():
+            archive_candidates.extend(sorted(epsf_dir_p.parent.glob("*epsf*.tar*")))
+            arch_sub = epsf_dir_p.parent / "archives"
+            if arch_sub.is_dir():
+                archive_candidates.extend(sorted(arch_sub.glob("*epsf*.tar*")))
+    archive_candidates = [
+        p for p in dict.fromkeys(archive_candidates) if p.name.endswith((".tar.gz", ".tgz", ".tar"))
+    ]
+
+    fig = Figure(figsize=(20.0, 12.5))
+    FigureCanvasAgg(fig)
+
+    box_w = 0.112
+    box_h = 0.178
+    x_pad_left, x_span_fig = 0.085, 0.83
+    y_pad_bot, y_span_fig = 0.145, 0.69
+
+    total_stars = 0
+    n_loaded = 0
+    obs_dates: List[str] = []
+    ref_images: List[str] = []
+    ref_cats: List[str] = []
+
+    for det in range(1, 19):
+        rx, ry = rot_xy[det]
+        cx = x_pad_left + ((rx - x_min) / (x_max - x_min)) * x_span_fig
+        cy = y_pad_bot + ((ry - y_min) / (y_max - y_min)) * y_span_fig
+        ax = fig.add_axes((cx - box_w / 2.0, cy - box_h / 2.0, box_w, box_h))
+
+        r = res_by_det.get(det)
+        fits_p = Path(r["fits_path"]) if (r and r.get("fits_path")) else None
+        expected_name = f"roman_epsf_pid{int(pid)}_wfi{det:02d}_{filter_name.lower()}_global.fits"
+        if (fits_p is None or not fits_p.is_file()) and epsf_dir_p is not None:
+            cand_fits = epsf_dir_p / expected_name
+            if cand_fits.is_file():
+                fits_p = cand_fits
+
+        epsf_model: Optional[Any] = None
+        hdr: Optional[Any] = None
+        if fits_p is not None and fits_p.is_file():
+            epsf_model, _ = load_epsf(str(fits_p))
+            hdr = astropy_fits.getheader(str(fits_p), ext=0)
+        elif archive_candidates:
+            loaded_arch = _load_epsf_from_archives(archive_candidates, expected_name)
+            if loaded_arch is not None:
+                epsf_model, hdr = loaded_arch
+
+        if epsf_model is not None and hdr is not None:
+            n_stars = int(hdr.get("NSTARS", (r or {}).get("n_stars_used", 0)))
+            filt_str = str(hdr.get("FILTER", filter_name)).strip().upper()
+            obs_date = str(hdr.get("OBSDATE", "N/A"))
+            asdf_ref = str(hdr.get("ASDF_REF", "N/A"))
+            cat_ref = str(hdr.get("CAT_REF", "N/A"))
+
+            total_stars += n_stars
+            n_loaded += 1
+            if obs_date != "N/A":
+                obs_dates.append(obs_date)
+            if asdf_ref != "N/A":
+                ref_images.append(asdf_ref)
+            if cat_ref != "N/A":
+                ref_cats.append(cat_ref)
+
+            arr = np.asarray(epsf_model.data, dtype=np.float64)
+            pos = arr[np.isfinite(arr) & (arr > 0)]
+            vmin = float(np.percentile(pos, 5.0)) if pos.size else 1e-6
+            vmax = float(np.max(pos)) if pos.size else 1.0
+            norm = ImageNormalize(arr, vmin=max(vmin, 1e-8), vmax=max(vmax, vmin * 10.0), stretch=LogStretch())
+            ax.imshow(arr, origin="lower", cmap="viridis", norm=norm)
+            ax.set_title(f"WFI{det:02d} | {filt_str} | N={n_stars}", fontsize=8.5, fontweight="bold", pad=3)
+
+            asdf_short = asdf_ref[:26] + "..." if len(asdf_ref) > 29 else asdf_ref
+            cat_short = cat_ref[:26] + "..." if len(cat_ref) > 29 else cat_ref
+            ax.text(
+                0.5,
+                -0.06,
+                f"{obs_date}\n{asdf_short}\n{cat_short}",
+                transform=ax.transAxes,
+                ha="center",
+                va="top",
+                fontsize=5.8,
+                color="#222222",
+                linespacing=1.15,
+            )
+        else:
+            ax.set_facecolor("#eeeeee")
+            ax.text(0.5, 0.5, f"WFI{det:02d}\n(no model)", ha="center", va="center", fontsize=8.5, color="#666666")
+            ax.set_title(f"WFI{det:02d} | {filter_name.upper()}", fontsize=8.5, color="#666666", pad=3)
+
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    date_summary = obs_dates[0] if len(set(obs_dates)) == 1 else (f"{min(obs_dates)} .. {max(obs_dates)}" if obs_dates else "N/A")
+    img_summary = ref_images[0] if len(set(ref_images)) == 1 else f"{len(set(ref_images))} exposures"
+    cat_summary = ref_cats[0] if len(set(ref_cats)) == 1 else f"{len(set(ref_cats))} catalogs"
+    fig.suptitle(
+        f"Roman WFI Focal Plane Global ePSF Library — PID {int(pid)} | Filter: {filter_name.upper()} | "
+        f"Detectors: {n_loaded}/18 | Total Stars: {total_stars:,}\n"
+        f"Obs Date: {date_summary}  |  Ref Image: {img_summary}  |  Ref Catalog: {cat_summary}",
+        fontsize=12.5,
+        fontweight="bold",
+        y=0.975,
+    )
+    fig.savefig(out_path, dpi=180)
+    log.info("Saved WFI focal-plane ePSF mosaic to: %s", out_path)
     return out_path
 
 
@@ -497,6 +790,8 @@ def process_detector(
     flux_percentile_range: Tuple[float, float] = (50.0, 99.0),
     min_sep_factor: float = 1.0,
     use_stpsf: bool = True,
+    smoothing_kernel: str = "quadratic",
+    n_exposures: int = 1,
     make_plot: bool = False,
     skip_existing: bool = False,
     overwrite: bool = True,
@@ -585,7 +880,8 @@ def process_detector(
     log.info("[%s] Selected L2 image (%d/%d): %s", det_str, actual_idx, len(l2_files), asdf_filename)
 
     # 2. Load Image, DQ, GWCS, Photometry, and Observation Metadata
-    with _open_asdf(asdf_filename, mission=mission_obj) as af:
+    asdf_mission = None if (os.path.isfile(asdf_filename) or asdf_filename.startswith("s3://")) else mission_obj
+    with _open_asdf(asdf_filename, mission=asdf_mission) as af:
         roman_node = af["roman"]
         image_data = np.asarray(roman_node["data"], dtype=np.float64).copy()
         dq = np.asarray(roman_node["dq"]).copy() if "dq" in roman_node else None
@@ -652,35 +948,122 @@ def process_detector(
             cutout_size=cutout_size,
         )
         stpsf_ref_data = np.asarray(init_model.data, dtype=np.float64).copy()
-        initial_epsf_arg = init_model
+        # Scale initial model to EPSFBuilder's native-pixel normalization (sum == oversampling**2)
+        init_origin = tuple(float(v) for v in np.atleast_1d(getattr(init_model, "origin", (0.0, 0.0))))
+        initial_epsf_arg = ImagePSF(
+            data=_normalize_per_native_pixel(stpsf_ref_data, oversampling),
+            flux=1.0,
+            x_0=0.0,
+            y_0=0.0,
+            oversampling=oversampling,
+            origin=(init_origin[0], init_origin[1]),
+        )
 
-    # 5. Build Global ePSF
+    # 5. Build Global ePSF (single-exposure or multi-exposure dithered)
     bg_arg: Optional[str] = None if background.lower() == "none" else background.lower()
     log.info(
-        "[%s] Building global ePSF (cutout_size=%d, oversampling=%d, maxiters=%d, bkg=%s, stpsf=%s)...",
+        "[%s] Building global ePSF (cutout_size=%d, oversampling=%d, kernel=%s, n_exp=%d, maxiters=%d, bkg=%s, stpsf=%s)...",
         det_str,
         cutout_size,
         oversampling,
+        smoothing_kernel,
+        n_exposures,
         maxiters,
         bg_arg,
         use_stpsf,
     )
-    epsf_model, fitted_stars, selected_df = build_global_epsf(
-        image=image_data,
-        catalog=cat_df,
-        dq=dq,
-        gwcs=gwcs,
-        cutout_size=cutout_size,
-        oversampling=oversampling,
-        maxiters=maxiters,
-        flux_percentile_range=flux_percentile_range,
-        min_sep_factor=min_sep_factor,
-        background=bg_arg,
-        initial_epsf=initial_epsf_arg,
-        detector=det_str,
-        filter_name=filter_upper,
-        progress_bar=show_progress_bar,
-    )
+    if n_exposures > 1 and len(l2_files) > 1:
+        n_use = min(int(n_exposures), len(l2_files))
+        step = max(1, len(l2_files) // n_use)
+        chosen_l2 = [str(l2_files[i]) for i in range(0, len(l2_files), step)][:n_use]
+        if asdf_filename not in chosen_l2:
+            chosen_l2[0] = asdf_filename
+
+        sel_ref = select_stars(
+            cat_df,
+            image_shape=image_data.shape,
+            cutout_size=cutout_size,
+            flux_percentile_range=flux_percentile_range,
+            min_sep_factor=min_sep_factor,
+            gwcs=gwcs,
+        )
+        _, stars_ref, selected_df, _ = extract_star_cutouts(
+            image_data, dq, sel_ref, cutout_size=cutout_size, background=bg_arg
+        )
+        all_star_objs = list(stars_ref)
+
+        for extra_fn in chosen_l2:
+            if extra_fn == asdf_filename:
+                continue
+            extra_m = (
+                None
+                if (os.path.isfile(extra_fn) or extra_fn.startswith("s3://"))
+                else (mission_obj or _get_default_mission())
+            )
+            with _open_asdf(extra_fn, mission=extra_m) as af_ex:
+                rn = af_ex["roman"]
+                ex_img = np.asarray(rn["data"], dtype=np.float64).copy()
+                ex_dq = np.asarray(rn["dq"]).copy() if "dq" in rn else None
+                mn = rn.get("meta", {}) if hasattr(rn, "get") else rn["meta"]
+                ex_gwcs = mn.get("wcs", None)
+                ex_phot = dict(mn.get("photometry", {}) or {})
+            ex_cat_raw = load_catalog(
+                source=catalog,
+                pid=pid,
+                detector=det_int,
+                filter_name=filter_upper,
+                data_dir=data_dir,
+                l2_files=[extra_fn],
+                format=catalog_format,
+                phot_meta=ex_phot,
+                mission=mission_obj,
+                mast_fallback=True,
+                keep_extra=True,
+            )
+            ex_cat = _prepare_catalog_for_star_selection(
+                ex_cat_raw,
+                filter_name=filter_upper,
+                asdf_filename=extra_fn,
+                cat_path=str(ex_cat_raw.attrs.get("catalog_path", catalog or "mast_l4")),
+            )
+            sel_ex = select_stars(
+                ex_cat,
+                image_shape=ex_img.shape,
+                cutout_size=cutout_size,
+                flux_percentile_range=flux_percentile_range,
+                min_sep_factor=min_sep_factor,
+                gwcs=ex_gwcs,
+            )
+            _, stars_ex, _, _ = extract_star_cutouts(
+                ex_img, ex_dq, sel_ex, cutout_size=cutout_size, background=bg_arg
+            )
+            all_star_objs.extend(list(stars_ex))
+
+        builder = EPSFBuilder(
+            oversampling=oversampling,
+            maxiters=maxiters,
+            smoothing_kernel=smoothing_kernel,
+            progress_bar=show_progress_bar,
+        )
+        epsf_model, fitted_stars = builder.build_epsf(EPSFStars(all_star_objs), epsf=initial_epsf_arg)
+    else:
+        epsf_model, fitted_stars, selected_df = build_global_epsf(
+            image=image_data,
+            catalog=cat_df,
+            dq=dq,
+            gwcs=gwcs,
+            cutout_size=cutout_size,
+            oversampling=oversampling,
+            maxiters=maxiters,
+            flux_percentile_range=flux_percentile_range,
+            min_sep_factor=min_sep_factor,
+            background=bg_arg,
+            initial_epsf=initial_epsf_arg,
+            detector=det_str,
+            filter_name=filter_upper,
+            smoothing_kernel=smoothing_kernel,
+            progress_bar=show_progress_bar,
+        )
 
     n_stars_used = int(len(fitted_stars))
     if n_stars_used < 1:
@@ -722,6 +1105,19 @@ def process_detector(
     # 7. Optional Multi-Panel Diagnostic Plot
     saved_plot: Optional[Path] = None
     if make_plot:
+        crds_ref_data: Optional[np.ndarray] = None
+        crds_oversamp: Optional[float] = None
+        try:
+            os.environ.setdefault("CRDS_SERVER_URL", "https://roman-crds.stsci.edu")
+            os.environ.setdefault("CRDS_OBSERVATORY", "roman")
+            crds_path = fetch_crds_epsf(det_int, filter_upper, start_time=obs_date if obs_date != "N/A" else None)
+            crds_model, _ = load_crds_epsf(crds_path, gridded=False)
+            crds_ref_data = np.asarray(crds_model.data, dtype=np.float64).copy()
+            crds_ov = np.atleast_1d(getattr(crds_model, "oversampling", 4))
+            crds_oversamp = float(crds_ov[0])
+        except Exception as exc:
+            log.warning("[%s] Skipping CRDS ePSF comparison: %s", det_str, exc)
+
         diag_meta = {
             "pid": int(pid),
             "detector": det_str,
@@ -751,6 +1147,8 @@ def process_detector(
             epsf_model=epsf_model,
             stpsf_ref_data=stpsf_ref_data,
             metadata=diag_meta,
+            crds_ref_data=crds_ref_data,
+            crds_oversampling=crds_oversamp,
         )
 
     return {
@@ -809,6 +1207,8 @@ def run_program_epsf(args: argparse.Namespace) -> List[Dict[str, Any]]:
         "flux_percentile_range": tuple(args.flux_percentile_range),
         "min_sep_factor": args.min_sep_factor,
         "use_stpsf": args.stpsf,
+        "smoothing_kernel": args.smoothing_kernel,
+        "n_exposures": args.n_exposures,
         "make_plot": args.plot,
         "skip_existing": args.skip_existing,
         "overwrite": not args.no_overwrite,
@@ -850,6 +1250,26 @@ def run_program_epsf(args: argparse.Namespace) -> List[Dict[str, Any]]:
                 results.append({"detector": det, "status": "failed", "error": str(exc)})
 
     results.sort(key=lambda r: int(r["detector"]))
+
+    if args.plot and len(detectors) > 1:
+        sample_fits, sample_diag = resolve_epsf_output_paths(
+            pid=args.pid,
+            detector=detectors[0],
+            filter_name=filter_upper,
+            data_dir=data_dir,
+            output_data_dir=output_data_dir,
+            output_dir=args.output_dir,
+            figure_dir=args.figure_dir,
+        )
+        fp_png = sample_diag.parent / f"roman_epsf_pid{int(args.pid)}_wfi_focal_plane_{filter_upper.lower()}_global.png"
+        plot_wfi_focal_plane_epsf(
+            output_png=fp_png,
+            results=results,
+            pid=args.pid,
+            filter_name=filter_upper,
+            epsf_dir=sample_fits.parent,
+        )
+
     return results
 
 
@@ -978,6 +1398,19 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Warm-start EPSFBuilder with an initial stpsf model.",
+    )
+    parser.add_argument(
+        "--smoothing-kernel",
+        type=str,
+        choices=["quartic", "quadratic"],
+        default="quadratic",
+        help="EPSFBuilder smoothing kernel ('quadratic' reduces subpixel checkerboard).",
+    )
+    parser.add_argument(
+        "--n-exposures",
+        type=int,
+        default=1,
+        help="Number of dithered L2 exposures to combine via build_multiepoch_epsf.",
     )
     parser.add_argument(
         "--plot",

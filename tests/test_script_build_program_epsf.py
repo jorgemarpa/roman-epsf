@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tarfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,7 +13,9 @@ import pytest
 from astropy.time import Time
 from astropy.wcs import WCS
 from photutils.psf import ImagePSF
-from roman_epsf import load_epsf
+from roman_lcs.scripts.extract_lightcurve import find_epsf_path
+
+from roman_epsf import load_epsf, save_epsf
 from roman_epsf.scripts import build_program_epsf as cli_mod
 from roman_epsf.scripts.build_program_epsf import (
     _prepare_catalog_for_star_selection,
@@ -23,7 +26,6 @@ from roman_epsf.scripts.build_program_epsf import (
     resolve_epsf_output_paths,
     run_program_epsf,
 )
-from roman_lcs.scripts.extract_lightcurve import find_epsf_path
 
 
 def _make_synthetic_gaussian_image_psf(
@@ -351,3 +353,123 @@ def test_run_program_epsf_thread_and_process_dispatch():
             res_proc = run_program_epsf(args_proc)
     assert mock_pool.call_count == 1
     assert [r["detector"] for r in res_proc] == [1, 2]
+
+
+def test_plot_wfi_focal_plane_epsf(tmp_path: Path):
+    yy, xx = np.mgrid[-22:23, -22:23]
+    arr = np.exp(-(xx**2 + yy**2) / (2.0 * 3.0**2))
+    arr /= arr.sum()
+    model = ImagePSF(arr, oversampling=3)
+
+    results = []
+    for det in (1, 2, 10):
+        fits_p = tmp_path / f"roman_epsf_pid1055_wfi{det:02d}_f146_global.fits"
+        save_epsf(
+            model=model,
+            filename=fits_p,
+            extra_header={
+                "DETECTOR": f"WFI{det:02d}",
+                "FILTER": "F146",
+                "NSTARS": 40 + det,
+                "OBSDATE": "2026-10-02T04:01:42",
+                "ASDF_REF": f"r0105501_wfi{det:02d}_f146_cal.asdf",
+                "CAT_REF": f"r0105501_wfi{det:02d}_f146_cat.parquet",
+            },
+            overwrite=True,
+        )
+        results.append({"detector": det, "status": "success", "fits_path": str(fits_p)})
+
+    out_png = tmp_path / "focal_plane.png"
+    saved = cli_mod.plot_wfi_focal_plane_epsf(out_png, results, pid=1055, filter_name="F146")
+    assert saved == out_png
+    assert out_png.is_file() and out_png.stat().st_size > 10_000
+
+
+def test_plot_wfi_focal_plane_epsf_loads_from_archive_and_disk(tmp_path: Path):
+    yy, xx = np.mgrid[-12:13, -12:13]
+    arr = np.exp(-(xx**2 + yy**2) / (2.0 * 2.5**2))
+    arr /= arr.sum()
+    model = ImagePSF(arr, oversampling=3)
+
+    epsf_dir = tmp_path / "epsf"
+    epsf_dir.mkdir()
+    fits_02 = epsf_dir / "roman_epsf_pid1055_wfi02_f146_global.fits"
+    save_epsf(
+        model=model,
+        filename=fits_02,
+        extra_header={"DETECTOR": "WFI02", "FILTER": "F146", "NSTARS": 55},
+        overwrite=True,
+    )
+
+    fits_10 = tmp_path / "roman_epsf_pid1055_wfi10_f146_global.fits"
+    save_epsf(
+        model=model,
+        filename=fits_10,
+        extra_header={"DETECTOR": "WFI10", "FILTER": "F146", "NSTARS": 66},
+        overwrite=True,
+    )
+    arch_path = epsf_dir / "pid01055_epsf.tar.gz"
+    with tarfile.open(arch_path, "w:gz") as tf:
+        tf.add(fits_10, arcname=fits_10.name)
+    fits_10.unlink()
+
+    out_png = tmp_path / "focal_plane_arch.png"
+    saved = cli_mod.plot_wfi_focal_plane_epsf(
+        out_png,
+        results=[],
+        pid=1055,
+        filter_name="F146",
+        epsf_dir=epsf_dir,
+    )
+    assert saved == out_png
+    assert out_png.is_file() and out_png.stat().st_size > 10_000
+
+
+def test_plot_epsf_diagnostics_with_crds_resampling(tmp_path: Path):
+    yy3, xx3 = np.mgrid[-22:23, -22:23]
+    arr3 = np.exp(-(xx3**2 + yy3**2) / (2.0 * 3.0**2))
+    arr3 = (arr3 / arr3.sum()) * 9.0
+    model = ImagePSF(arr3, oversampling=3)
+
+    yy4, xx4 = np.mgrid[-30:31, -30:31]
+    arr4 = np.exp(-(xx4**2 + yy4**2) / (2.0 * 4.0**2))
+    arr4 /= arr4.sum()
+
+    img = np.ones((64, 64), dtype=np.float64)
+    selected_df = pd.DataFrame({"x_pix": [32.0], "y_pix": [32.0]})
+    star_mock = type("Star", (), {"data": img[20:45, 20:45], "cutout_center": (12.0, 12.0)})()
+
+    out_png = tmp_path / "diag_crds.png"
+    saved = cli_mod.plot_epsf_diagnostics(
+        output_png=out_png,
+        image_data=img,
+        cat_x_pix=np.array([32.0]),
+        cat_y_pix=np.array([32.0]),
+        selected_df=selected_df,
+        fitted_stars=[star_mock],
+        epsf_model=model,
+        stpsf_ref_data=arr3 / 9.0,
+        crds_ref_data=arr4,
+        crds_oversampling=4.0,
+        metadata={
+            "pid": 1055,
+            "detector": "WFI02",
+            "filter": "F146",
+            "exec_plan": 1,
+            "pass_num": 1,
+            "observation": 1,
+            "obs_date": "2026-10-02",
+            "image_name": "test.asdf",
+            "catalog_name": "test.parquet",
+            "catalog_format": "mast_l4",
+            "n_catalog_total": 10,
+            "n_catalog_in_bounds": 10,
+            "n_stars_used": 1,
+            "oversampling": 3,
+            "cutout_size": 25,
+            "maxiters": 5,
+            "background": "2d",
+        },
+    )
+    assert saved == out_png
+    assert out_png.is_file() and out_png.stat().st_size > 10_000
