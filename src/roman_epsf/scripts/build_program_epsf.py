@@ -1183,6 +1183,30 @@ def run_program_epsf(args: argparse.Namespace) -> List[Dict[str, Any]]:
     log.info("Workers        : %d (%s)", args.workers, args.worker_backend)
     log.info("==================================================")
 
+    if getattr(args, "plot_focal_plane_only", False):
+        sample_fits, sample_diag = resolve_epsf_output_paths(
+            pid=args.pid,
+            detector=detectors[0],
+            filter_name=filter_upper,
+            data_dir=data_dir,
+            output_data_dir=output_data_dir,
+            output_dir=args.output_dir,
+            figure_dir=args.figure_dir,
+        )
+        fp_png = (
+            sample_diag.parent
+            / f"roman_epsf_pid{int(args.pid)}_wfi_focal_plane_{filter_upper.lower()}_global.png"
+        )
+        log.info("Generating WFI focal-plane summary plot only (skipping ePSF fitting): %s", fp_png)
+        plot_wfi_focal_plane_epsf(
+            output_png=fp_png,
+            results=[],
+            pid=args.pid,
+            filter_name=filter_upper,
+            epsf_dir=sample_fits.parent,
+        )
+        return [{"detector": d, "status": "skipped", "focal_plane_png": str(fp_png)} for d in detectors]
+
     shared_mission = _get_default_mission() if args.mast_l2 else None
     n_workers = max(1, min(int(args.workers), len(detectors)))
 
@@ -1417,6 +1441,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=False,
         help="Generate multi-panel diagnostic PNG plots.",
+    )
+    parser.add_argument(
+        "--plot-focal-plane-only",
+        action="store_true",
+        default=False,
+        help="Only generate the full 18-detector WFI focal-plane summary plot from existing ePSF files/archives without fitting.",
     )
     parser.add_argument(
         "-j",
