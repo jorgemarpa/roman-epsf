@@ -157,11 +157,13 @@ def select_stars(
         isolated = np.ones(len(cx), dtype=bool)
         for idx_c, nbrs in enumerate(neighbors_list):
             if len(nbrs) <= 1:
+                # Either no neighbors within min_sep or only self (dist == 0)
                 if len(nbrs) == 1:
                     j = nbrs[0]
                     if (all_xy[j, 0] != cx[idx_c]) or (all_xy[j, 1] != cy[idx_c]):
                         isolated[idx_c] = False
             else:
+                # Check if any neighbor within min_sep is non-coincident (dist > 0)
                 deltas = all_xy[nbrs] - cand_xy[idx_c]
                 if np.any((deltas[:, 0] != 0.0) | (deltas[:, 1] != 0.0)):
                     isolated[idx_c] = False

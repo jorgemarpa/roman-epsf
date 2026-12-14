@@ -15,3 +15,4 @@ site/
 .ruff_cache/
 .mypy_cache/
 
+src/roman_epsf/scripts/__pycache__

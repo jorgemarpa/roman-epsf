@@ -18,6 +18,12 @@ dependencies = [
 dq = [
     "roman-datamodels>=1.0.0,<2.0",
 ]
+cli = [
+    "roman-cuts[com]",
+    "matplotlib>=3.10.1,<4.0",
+    "stpsf>=2.2.0",
+    "python-dotenv>=1.0",
+]
 crds = [
     "crds>=12.0",
     "roman-datamodels>=1.0.0,<2.0",
@@ -25,7 +31,14 @@ crds = [
 all = [
     "crds>=12.0",
     "roman-datamodels>=1.0.0,<2.0",
+    "roman-cuts[com]",
+    "matplotlib>=3.10.1,<4.0",
+    "stpsf>=2.2.0",
+    "python-dotenv>=1.0",
 ]
+
+[project.scripts]
+roman-epsf-build = "roman_epsf.scripts.build_program_epsf:main"
 
 [dependency-groups]
 dev = [
